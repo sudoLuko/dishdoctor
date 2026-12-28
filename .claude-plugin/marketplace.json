@@ -1,0 +1,12 @@
+{
+  "name": "dishdoctor",
+  "owner": { "name": "Luke Olson" },
+  "description": "dishdoctor, a read-only diagnosis of Starlink connections",
+  "plugins": [
+    {
+      "name": "dishdoctor",
+      "source": "./",
+      "description": "Find out what is wrong with a Starlink connection, now or earlier. Read-only, and runs on your own computer."
+    }
+  ]
+}

@@ -5,7 +5,8 @@ description: Diagnose a Starlink internet connection with read-only tools. Use w
 
 # dishdoctor
 
-Use the dishdoctor MCP tools, or the `dishdoctor` command if they are not connected.
+Use the dishdoctor MCP tools, or the `dishdoctor` command if they are not connected. The plugin does not install the
+command, so check that it exists before you tell the user to run it. `uv tool install dishdoctor` adds it.
 
 | Situation | Tool | Command |
 |---|---|---|

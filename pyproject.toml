@@ -44,7 +44,7 @@ path = "src/dishdoctor/__init__.py"
 
 # Name what goes into the source archive, so that a stray capture or note can never be packed.
 [tool.hatch.build.targets.sdist]
-include = ["src", "tests", "skills", "README.md", "LICENSE"]
+include = ["src", "tests", "skills", ".claude-plugin", "README.md", "LICENSE"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/dishdoctor"]

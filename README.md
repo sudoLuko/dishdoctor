@@ -38,14 +38,21 @@ no times, because its replies can be counted but not timed.
 
 ## Use with an AI agent
 
-`dishdoctor mcp` is an MCP server with the same four functions. The agent starts it, not you. For Claude Code:
+**Claude Code:** the plugin sets up the four tools and tells Claude when to reach for them. It needs
+[uv](https://docs.astral.sh/uv/). In a session, type:
 
-```bash
-claude mcp add --scope user dishdoctor -- dishdoctor mcp
+```
+/plugin install dishdoctor --marketplace sudoLuko/dishdoctor
 ```
 
-[`skills/dishdoctor/SKILL.md`](https://github.com/sudoLuko/dishdoctor/blob/main/skills/dishdoctor/SKILL.md) in the source tells an agent when to reach for it. The install does not include it. For Claude
-Code, copy the folder `skills/dishdoctor` into `~/.claude/skills/`.
+The first start downloads what it needs, so give it a minute. The plugin does not add the `dishdoctor` command to your
+terminal. Install that as well, because it is what still works in an outage.
+
+**Other agents:** `dishdoctor mcp` is an MCP server that talks over standard input and output. The agent starts it, not you.
+[`skills/dishdoctor/SKILL.md`](https://github.com/sudoLuko/dishdoctor/blob/main/skills/dishdoctor/SKILL.md) tells an
+agent when to use it.
+
+It has to run on a computer in your home. A hosted service cannot reach your dish.
 
 It helps most when an agent has the times of something that broke, such as a call or an upload, and can compare them with
 the logs. Know its limits:

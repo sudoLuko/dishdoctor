@@ -1,0 +1,22 @@
+{
+  "name": "dishdoctor",
+  "version": "0.3.0",
+  "description": "Find out what is wrong with a Starlink connection, now or earlier. Read-only, and runs on your own computer.",
+  "author": { "name": "Luke Olson", "url": "https://github.com/sudoLuko" },
+  "homepage": "https://github.com/sudoLuko/dishdoctor",
+  "repository": "https://github.com/sudoLuko/dishdoctor",
+  "license": "MIT",
+  "keywords": ["starlink", "wifi", "network", "diagnostics"],
+  "mcpServers": {
+    "dishdoctor": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory", "${CLAUDE_PLUGIN_ROOT}",
+        "--project", "${CLAUDE_PLUGIN_ROOT}",
+        "--frozen", "--no-dev", "--no-config",
+        "dishdoctor", "mcp"
+      ]
+    }
+  }
+}
