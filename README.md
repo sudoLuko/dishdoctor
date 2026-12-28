@@ -5,9 +5,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/sudoLuko/dishdoctor/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/sudoLuko/dishdoctor?label=release&color=2f6feb"></a>
-  <a href="https://github.com/sudoLuko/dishdoctor/blob/main/LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-2f6feb"></a>
-  <img alt="macOS and Linux" src="https://img.shields.io/badge/runs%20on-macOS%20%7C%20Linux-2f6feb">
+  <a href="https://github.com/sudoLuko/dishdoctor/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/sudoLuko/dishdoctor?label=release&color=238636"></a>
+  <a href="https://github.com/sudoLuko/dishdoctor/blob/main/LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-1f6feb"></a>
+  <img alt="macOS and Linux" src="https://img.shields.io/badge/runs%20on-macOS%20%7C%20Linux-8250df">
 </p>
 
 ## The problem
