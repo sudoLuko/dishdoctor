@@ -15,7 +15,6 @@ dependencies = [
     "pydantic>=2",
 ]
 classifiers = [
-    "Private :: Do Not Upload",  # blocks an accidental upload to PyPI. Remove it to release
     "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Operating System :: MacOS",
