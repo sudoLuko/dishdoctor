@@ -1,0 +1,29 @@
+name: Wrong or missing answer
+description: dishdoctor blamed the wrong part, saw a problem that was not there, or missed one
+labels: ["wrong answer"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This page is public. `dishdoctor report` removes device names, home addresses, IDs and account details, but please read the text before you post it.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What really happened?
+      description: What did you notice, when, and what turned out to be the cause, if you know it? For example, a loose cable, a neighbor's outage, or one laptop far from the router.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: The report
+      description: Paste everything that `dishdoctor report` printed. It helps most when you run it while the problem lasts.
+    validations:
+      required: true
+  - type: input
+    id: setup
+    attributes:
+      label: Your setup
+      description: Anything unusual, such as your own router instead of Starlink's, a mesh, a VPN, or Wi-Fi from another box
+    validations:
+      required: false
