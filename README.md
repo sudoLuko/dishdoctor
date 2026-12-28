@@ -7,6 +7,7 @@
 <p align="center">
   <a href="https://pypi.org/project/dishdoctor/"><img alt="PyPI" src="https://img.shields.io/pypi/v/dishdoctor"></a>
   <a href="https://github.com/sudoLuko/dishdoctor/blob/main/LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
+  <img alt="macOS and Linux" src="https://img.shields.io/badge/macOS%20%7C%20Linux-black">
 </p>
 
 ## The problem
