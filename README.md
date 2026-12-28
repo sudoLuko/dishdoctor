@@ -1,9 +1,13 @@
-# dishdoctor
+<h1 align="center">dishdoctor</h1>
 
-[![PyPI](https://img.shields.io/pypi/v/dishdoctor)](https://pypi.org/project/dishdoctor/)
-[![MIT license](https://img.shields.io/badge/license-MIT-blue)](https://github.com/sudoLuko/dishdoctor/blob/main/LICENSE)
+<p align="center">
+  Finds out what's wrong with your Starlink connection, from the terminal or through Claude.
+</p>
 
-Finds out what's wrong with your Starlink connection, from the terminal or through Claude.
+<p align="center">
+  <a href="https://pypi.org/project/dishdoctor/"><img alt="PyPI" src="https://img.shields.io/pypi/v/dishdoctor"></a>
+  <a href="https://github.com/sudoLuko/dishdoctor/blob/main/LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
+</p>
 
 ## The problem
 
