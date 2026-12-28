@@ -80,9 +80,9 @@ on a computer in your home, because a server somewhere else can't reach your dis
 
 ## How far to trust it
 
-This is an early version, tested in two homes. When it names a cause, it's usually right. Its more common mistake is
-missing something short, like a Wi-Fi hiccup of a few seconds. In my simulations it found the right part about 90% of
-the time and blamed the wrong one about 1% of the time.
+This is an early version. When it names a cause, it's usually right. Its more common mistake is missing something short,
+like a Wi-Fi hiccup of a few seconds. In my simulations it found the right part about 90% of the time and blamed the
+wrong one about 1% of the time.
 
 A few things it can't do:
 
