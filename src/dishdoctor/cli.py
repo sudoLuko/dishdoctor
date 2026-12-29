@@ -32,7 +32,9 @@ def _parser() -> argparse.ArgumentParser:
     past = add("what-happened", "Explain earlier problems from the router's and dish's own logs.")
     when = past.add_mutually_exclusive_group()
     when.add_argument("--around", default="", metavar="TIME", help="13:45, 1:45pm or '2026-12-21 13:45'")
-    when.add_argument("--hours", type=float, default=12.0, help="how far back to look (default 12, most 24)")
+    when.add_argument(
+        "--hours", type=float, help="how far back to look (default 12, most 168), or with --around how long (default 1)"
+    )
     add("wifi-devices", "List devices by Wi-Fi quality, worst first.")
     allowed = "; ".join(f"{device}: {', '.join(sorted(names))}" for device, names in ALLOWED.items())
     raw = add("details", f"Show one raw reply with identifiers hidden. {allowed}")

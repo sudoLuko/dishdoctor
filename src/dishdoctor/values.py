@@ -59,6 +59,12 @@ def clock(timestamp: float, reference: float | None = None) -> str:
     return text if not now or moment.utcoffset() == now.utcoffset() else f"{text} {moment.tzname()}"
 
 
+def since(timestamp: float, now: float) -> str:
+    """Like clock(), but it also names today. Next to a period on another day, a bare time would be read as that day."""
+    same = datetime.fromtimestamp(timestamp).date() == datetime.fromtimestamp(now).date()
+    return clock(timestamp, now) + (" today" if same else "")
+
+
 def period(start: float, end: float, now: float) -> str:
     """Two times. When the first needs its date, so does the second, or a night reads like a longer time."""
     moments = [datetime.fromtimestamp(item).astimezone() for item in (start, end, now)]
@@ -69,6 +75,13 @@ def period(start: float, end: float, now: float) -> str:
 
 
 SILENT = "accepted a connection but did not answer"  # how client.py reports it, and diagnose.py recognizes it
+
+
+def exact(total: float) -> str:
+    """Like duration(), but 132 s is not cut to 2 min, which people compare with the times next to it."""
+    if 90 <= total < 600 and round(total) % 60:
+        return f"{round(total) // 60} min {round(total) % 60} s"
+    return duration(total)
 
 
 def duration(total: float) -> str:

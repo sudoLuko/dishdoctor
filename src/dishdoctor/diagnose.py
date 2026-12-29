@@ -37,6 +37,10 @@ OBSTRUCTED_TIME = 0.001  # of the time, which is under 4 s an hour
 RECENT_S = 3600
 
 NO_CLIMBING = "Do not climb up for this."
+TURN_DISH = (
+    "If you can reach the dish while standing on the ground, turn it by hand with the alignment guide in the Starlink "
+    f"app. Most dishes do not turn by themselves. {NO_CLIMBING} If it is on a roof, leave it to an installer."
+)
 ACCOUNT_CODES = {
     "NO_ACTIVE_ACCOUNT": "there is no active Starlink account for this dish",
     "ACCOUNT_DISABLED": "the Starlink account is disabled",
@@ -86,7 +90,10 @@ ALERT_ADVICE = {
     "motorsStuck": NO_CLIMBING,
     "thermalThrottle": "Shade helps, if the device is in full sun.",
 }
-LIMITS = {"POLICY_LIMIT": "this is normal for the plan", "OVERAGE_LIMIT": "the plan's data limit was reached"}
+LIMITS = {
+    "POLICY_LIMIT": "The plan has a top speed, as most do. That is normal and no sign of trouble",
+    "OVERAGE_LIMIT": "the plan's data limit was reached",
+}
 
 
 @dataclass
@@ -786,9 +793,7 @@ def _dish_health(e: Evidence) -> list[Finding]:
     error = aim_error(dish.get("alignmentStats", {}))
     if error is not None and error > MISAIMED_DEG:
         title = f"The dish is aimed {error:.0f}° away from its best direction"
-        found.append(
-            Finding("warning", title, advice=f"The Starlink app can guide you through realigning it. {NO_CLIMBING}")
-        )
+        found.append(Finding("warning", title, advice=TURN_DISH))
     if dish.get("softwareUpdateState") == "REBOOT_REQUIRED" or dish.get("alerts", {}).get("installPending"):
         found.append(Finding("note", "The dish has an update waiting and will restart to install it", _restart_time(e)))
     return found
@@ -863,7 +868,8 @@ def _watch(e: Evidence, failing: bool = False) -> list[Finding]:
     for reason in sorted(str(item) for item in limits - {None, "NO_LIMIT", "UNKNOWN"}):
         # A policy limit is how some plans normally work. The other reasons are changes from normal.
         level = "note" if reason == "POLICY_LIMIT" else "warning"
-        found.append(Finding(level, f"Starlink is limiting speed: {LIMITS.get(reason, _words(reason))}"))
+        title = f"Starlink is limiting speed: {LIMITS.get(reason, _words(reason))}"
+        found.append(Finding(level, LIMITS[reason] if reason == "POLICY_LIMIT" else title))
     if e.traffic and e.traffic.works and e.traffic.ipv6 is False:
         detail = "Neither Cloudflare nor Google answered over it. Most sites still work, but some may be slow to open."
         found.append(Finding("warning", "The newer kind of internet address (IPv6) is not working", detail))

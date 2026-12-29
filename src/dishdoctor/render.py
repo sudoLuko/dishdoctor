@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from .diagnose import ALSO_LOST, Diagnosis
-from .timeline import LOSSY_PCT, WAS_BACK, Incident, Report
-from .values import clock, duration, period
-from .wifi import WifiDevice
+from .timeline import DEGRADED, LOSSY_PCT, PLAIN, WAS_BACK, Brief, Incident, Report
+from .values import clock, duration, exact, period, since
+from .wifi import BANDS, MANY_SWITCHES, UNNAMED, WifiDevice
 
 MOST_LISTED = 6
 MOST_TIMED = 8  # repeated problems and brief dropouts that are shown with their time
 REPEATED = 3  # the same problem this often becomes one entry
+FEW_PINGS = 5  # fewer lost ones in a short period say nothing
+BY_DAY_S = 36 * 3600  # a longer period also gets a table with one line for each day
+NOT_MEASURED = "Nothing measured how bad it was, or whether the internet was gone."
+
+TROUBLE_WORDS = {PLAIN[code] for code in DEGRADED}
 
 SIDES = {
     "power": "power to the router and dish",
@@ -47,6 +52,8 @@ def diagnosis(result: Diagnosis) -> str:
         lines += ["", f"{'Step':<36}{'Lost':>6}{'Typical':>10}{'Slowest 5%':>12}"]
         for hop in result.hops:
             lines.append(f"{hop.name:<36}{hop.loss_pct:>5.0f}%{_ms(hop.median_ms):>10}{_ms(hop.p95_ms):>12}")
+        if any(hop.median_ms is None and hop.loss_pct < 100 for hop in result.hops):
+            lines.append("A - means that this step only shows whether it answered, not how fast. It is not a fault.")
         lossy = max(hop.loss_pct for hop in result.hops) >= 5
         if not result.ok and lossy and result.area in ("local", "dish_link", "satellite"):
             second = any(item.title.startswith(ALSO_LOST) for item in result.findings)
@@ -69,7 +76,16 @@ def history_headline(result: Report, now: float) -> str:
     others = [item for item in result.incidents if item.kind != "planned"]
     logged = [item for item in others if item.kind == "trouble" or item.no_internet_in_period_s == 0]
     faults = [item for item in others if item not in logged]
-    partly = "" if result.router_pings_cover_period else " The logs cover only part of that time."
+    partly = "" if result.router_pings_cover_period else " The router's pings cover only part of that time."
+    if partly and not result.pings[0]:
+        partly = " The router's pings do not go back that far."
+    if partly and result.pings_from and result.start < result.pings_from < result.end:
+        rest = (
+            "Before that this uses the dish's own log"
+            if result.dish_log_covers_period
+            else "Earlier outages are only here if a log mentions them"
+        )
+        partly = f" The router's pings only go back to {since(result.pings_from, now)}. {rest}."
     if faults:
         known = [item.no_internet_in_period_s for item in faults if item.no_internet_in_period_s is not None]
         lost = f"{duration(sum(known))} without internet" if known else "time without internet not recorded"
@@ -87,10 +103,16 @@ def history_headline(result: Report, now: float) -> str:
         return f"{trouble}{partly}"
     if result.nothing_recorded:
         return f"Unknown. The logs have nothing {span}."
+    if partly and result.dish_log_covers_period:
+        reach = "do not cover all of that time" if result.pings[0] else "do not go back that far"
+        return (
+            f"No outage logged {span}. That is from the dish's own log. The router's pings, which would also show a "
+            f"cable or router problem, {reach}, so this is not proof."
+        )
     if partly:
         return f"No outage found {span}, but the logs do not cover all of it, so this is not proof."
     apart = ", apart from the brief dropouts below" if result.brief_dropouts else ""
-    return f"No outage recorded {span}. Starlink stayed up{apart}."
+    return f"No outage recorded {span}. The router kept reaching Starlink{apart}."
 
 
 def _lesser_trouble(result: Report, logged: list[Incident], span: str) -> str:
@@ -98,40 +120,61 @@ def _lesser_trouble(result: Report, logged: list[Incident], span: str) -> str:
     if result.choppy:
         return f"No long outage {span}, but the connection was choppy. That can break calls and games."
     share = result.lost_pct or 0
-    if share >= LOSSY_PCT:
+    if share >= LOSSY_PCT and result.pings[1] >= FEW_PINGS:
         words = f"{share:.0f}%" if share >= 1 else "Nearly 1%"
         return f"No long outage {span}, but data was being lost. {words} of the router's pings got no reply."
     if logged:
-        known = all(item.no_internet_in_period_s == 0 for item in logged)
-        after = "but the router's pings mostly got replies" if known else "but not how much was lost"
-        return f"No outage recorded {span}. The logs mention trouble, {after}."
+        if all(item.no_internet_in_period_s == 0 for item in logged):
+            return f"No outage recorded {span}. The logs mention trouble, but the router's pings mostly got replies."
+        count = len(logged) + sum(len(item.at) for item in result.also_logged if item.what in TROUBLE_WORDS)
+        many = f"{count} times" if count > 1 else "once"
+        return (
+            f"No outage logged {span}. Other trouble was logged {many}, which does not show that the internet was gone."
+        )
     if result.slow_periods:
         slow = sum(min(item.end, result.end) - max(item.start, result.start) for item in result.slow_periods)
         return f"No outage {span}, but replies were slow for {duration(slow)}. That can feel like a bad connection."
     if result.longest_dropout_s > 3:
-        return f"No long outage {span}. The longest gap was {duration(result.longest_dropout_s)}."
+        lost = duration(result.longest_dropout_s)
+        return f"No long outage {span}. The worst of the brief dropouts below lost {lost}."
     return ""
 
 
-def _times(dropouts: list[tuple[float, float]], now: float) -> str:
+def _times(dropouts: list[Brief], now: float) -> str:
     """When they were, so that a person can compare them with a call or a download that broke."""
 
-    def one(start: float, lost: float) -> str:
-        if lost < 0.05:  # logged, but the router's pings kept getting replies
-            return clock(start, now)
-        return f"{clock(start, now)} ({duration(lost) if lost >= 1 else 'under 1 s'})"
+    def one(item: Brief) -> str:
+        said = []
+        if item.lost_s >= 0.05:  # less was logged, but the router's pings kept getting replies
+            said.append(duration(item.lost_s) if item.lost_s >= 1 else "under 1 s")
+            if item.whole_s - item.lost_s >= 2 and item.whole_s >= 1.3 * item.lost_s:  # not one gap
+                said[0] += f" in bits over {duration(item.whole_s)}"
+        if item.cause:
+            said.append(item.cause)
+        return clock(item.start, now) + (f" ({', '.join(said)})" if said else "")
 
     # Of equal ones the latest, which people are most likely to ask about.
-    chosen = sorted(sorted(dropouts, key=lambda each: (-round(each[1]), -each[0]))[:MOST_TIMED])
-    listed = ", ".join(one(*each) for each in chosen)
+    chosen = sorted(dropouts, key=lambda each: (-round(each.lost_s, 1), -each.start))[:MOST_TIMED]
+    listed = "; ".join(one(each) for each in sorted(chosen, key=lambda each: each.start))
     if len(chosen) == len(dropouts):
         return f"  They began at: {listed}."
-    longest = f"The longest {len(chosen)} (of equal ones, the latest)"
-    return f"  {longest} began at: {listed}. Ask about a shorter period for more."
+    return f"  The {len(chosen)} longest began at: {listed}. Ask about a shorter period for the others."
 
 
 def _repeats(items: list[Incident], now: float) -> list[str]:
     """One block for the same short problem again and again."""
+    if items[0].no_internet_s is None:
+        latest = ", ".join(clock(item.start, now) for item in items[-MOST_TIMED:])
+        lasted = sorted(item.end - item.start for item in items)
+        span = " to ".join(dict.fromkeys((duration(lasted[0]), duration(lasted[-1]))))
+        each = f"Each took {span} from start to end, which can include calm moments."
+        which = "They" if len(items) <= MOST_TIMED else f"The latest {MOST_TIMED}"
+        return [
+            "",
+            f"{period(items[0].start, items[-1].end, now)}, {len(items)} times: {items[0].summary}",
+            f"  Likely cause: {SIDES[items[0].side]} (confidence: {items[0].confidence}). {each} {NOT_MEASURED}",
+            f"  {which} began at: {latest}.",
+        ]
     lengths = sorted(item.no_internet_s or 0 for item in items)
     times = period(items[0].start, items[-1].end, now)
     typical = duration(lengths[len(lengths) // 2])
@@ -141,7 +184,7 @@ def _repeats(items: list[Incident], now: float) -> list[str]:
         f"{times}, {len(items)} times: {items[0].summary}",
         f"  Likely cause: {SIDES[items[0].side]} (confidence: {items[0].confidence}). "
         f"Without internet: typically {typical} each time, {duration(sum(lengths))} in all.",
-        _times([(item.start, item.no_internet_s or 0.0) for item in items], now),
+        _times([Brief(item.start, item.no_internet_s or 0.0, item.end - item.start) for item in items], now),
         *(f"  {note}" for note in items[0].notes if all(note in item.notes for item in items)),
         *(["  Not all were solid: the internet was back for a while in the middle."] if came_back else []),
     ]
@@ -151,13 +194,13 @@ def _incident(item: Incident, now: float) -> list[str]:
     times = f"{clock(item.start, now)} to now" if item.ongoing else period(item.start, item.end, now)
     whole, part = item.no_internet_s, item.no_internet_in_period_s
     if whole is None:
-        lost = "Time without internet: not recorded."
+        lost = NOT_MEASURED
     elif part is not None and whole - part > 1:
         lost = f"Without internet: {duration(part)} in this period, {duration(whole)} in all."
     elif item.kind == "unstable":
-        lost = f"It came and went: {duration(whole)} without internet over {duration(item.end - item.start)}."
+        lost = f"It came and went: {exact(whole)} without internet over {exact(item.end - item.start)}."
     else:
-        lost = f"Without internet: {'at least ' if item.may_have_begun_earlier else ''}{duration(whole)}."
+        lost = f"Without internet: {'at least ' if item.may_have_begun_earlier else ''}{exact(whole)}."
     cause = "" if item.kind == "planned" else f"Likely cause: {SIDES[item.side]} (confidence: {item.confidence}). "
     return [
         "",
@@ -167,20 +210,78 @@ def _incident(item: Incident, now: float) -> list[str]:
     ]
 
 
+def _by_day(result: Report, now: float) -> list[str]:
+    """One line for each day, for someone who wants to show how the last week was."""
+    days: dict[date, list[float]] = {}
+    day = datetime.fromtimestamp(result.start).date()
+    while day <= datetime.fromtimestamp(result.end).date():
+        days[day] = [0, 0, 0, 0]
+        day += timedelta(days=1)
+
+    def add(moment: float, column: int, amount: float = 1) -> None:
+        days[datetime.fromtimestamp(max(moment, result.start)).date()][column] += amount
+
+    for item in result.incidents:
+        if item.kind == "planned":
+            continue
+        add(item.start, 2 if item.kind == "trouble" else 0)
+        add(item.start, 1, item.no_internet_in_period_s or 0)
+    for brief in result.brief_times:
+        add(brief.start, 3)
+        add(brief.start, 1, brief.lost_s)
+    for logged in result.also_logged:
+        if logged.what in TROUBLE_WORDS:
+            for moment in logged.at:
+                add(moment, 2)
+    lines = ["", f"{'By day':<8}{'Outages':>8}{'Known time offline':>20}{'Logged trouble':>16}{'Brief dropouts':>16}"]
+    for day, (outages, lost, trouble, short) in days.items():
+        unseen = result.dish_from is None or datetime.fromtimestamp(result.dish_from).date() > day
+        shown = "-" if unseen and not short else f"{short:.0f}"
+        known = "-" if not outages and not short else "under 1 s" if lost < 1 else duration(lost)
+        lines.append(f"{day:%b %d}  {outages:>8.0f}{known:>20}{trouble:>16.0f}{shown:>16}")
+    lines.append("The first and last day may be partial. An outage counts on the day it began.")
+    if result.pings_from and result.pings_from > result.start + 60:
+        lines.append(f"Before {since(result.pings_from, now)}, a 0 means only that no log mentions an outage.")
+    if any(row[2] for row in days.values()):
+        lines.append('Logged trouble includes any under "Also logged". It is not counted as time offline.')
+    return lines
+
+
 def history(result: Report, now: float) -> str:
     lines = [history_headline(result, now)]
-    if "stayed up" in lines[0] and not result.account:
-        lines.append("If something felt broken then, suspect Wi-Fi, that one device, or the website.")
+    down = any(item.kind != "trouble" and item.no_internet_in_period_s != 0 for item in result.incidents)
+    if not down and not result.nothing_recorded and not result.account:
+        lines.append(
+            "This is only Starlink's side. It does not show that this computer or anyone's phone was online: they can "
+            "lose the router without a trace here. If something felt broken then, suspect Wi-Fi, that one device, or "
+            "the website."
+        )
     if any(item.ongoing and item.kind != "planned" for item in result.incidents):
         lines.append("Next: keep this answer, because a restart erases the logs. Then run diagnose for what to do.")
     zone = datetime.fromtimestamp(now).astimezone().strftime("%z")
-    lines.append(f"The period is {duration(result.end - result.start)}. Times are local (UTC{zone[:3]}:{zone[3:5]}).")
+    text = f"The period is {duration(result.end - result.start)}. Times are local (UTC{zone[:3]}:{zone[3:5]})."
+    if datetime.fromtimestamp(result.start).date() != datetime.fromtimestamp(now).date():
+        text += " A time without a date is today."
+    if result.dish_from is not None and result.dish_from < result.start - 60:
+        text += f" The dish's log goes back further, to {since(result.dish_from, now)}."
+    lines.append(text)
+    calm = [name for name, restarted in result.restarted.items() if not restarted]
+    if calm:
+        verb = "Neither the router nor the dish restarted" if len(calm) == 2 else f"The {calm[0]} did not restart"
+        lines.append(f"{verb} in this period.")
+    if result.router_pings_cover_period and result.lost_pct is not None:
+        sent, lost = result.pings
+        share = f"{lost:,} got no reply ({result.lost_pct:.2f}%)" if lost else "all got a reply"
+        if not lost and result.brief_dropouts:
+            share += ", because a gap under a second can fall between two pings"
+        lines.append(f"The router pings Starlink once a second. Of {sent:,} pings, {share}.")
     if result.account:
         lines.append(f"Starlink restricts this dish now: {result.account}. That alone can stop the internet.")
     alike: dict[tuple[str, ...], list[Incident]] = {}
     for item in result.incidents:
-        short = not item.ongoing and item.no_internet_s is not None and item.no_internet_s < 300
-        same = (item.kind, item.side, item.summary, item.confidence) if short else (str(item.start),)
+        unknown = item.no_internet_s is None
+        short = not item.ongoing and (item.kind == "trouble" if unknown else (item.no_internet_s or 0) < 300)
+        same = (item.kind, item.side, item.summary, item.confidence, str(unknown)) if short else (str(item.start),)
         alike.setdefault(same, []).append(item)
     repeated = [items for items in alike.values() if len(items) >= REPEATED]
     single = [item for items in alike.values() if len(items) < REPEATED for item in items]
@@ -196,7 +297,8 @@ def history(result: Report, now: float) -> str:
         lines += ["", f"{left_out} shorter problem{'s' if left_out > 1 else ''} not shown. Ask about a shorter period."]
     if result.brief_dropouts:
         many = "s" if result.brief_dropouts > 1 else ""
-        text = f"Also {result.brief_dropouts} brief dropout{many}, {duration(result.brief_dropouts_s)} in total."
+        total = "under 1 s" if result.brief_dropouts_s < 1 else duration(result.brief_dropouts_s)
+        text = f"Also {result.brief_dropouts} brief dropout{many}, {total} in total."
         if result.choppy:
             worst = result.choppy
             times = period(worst.start, worst.end, now)
@@ -206,12 +308,19 @@ def history(result: Report, now: float) -> str:
             )
         elif result.longest_dropout_s <= 3 and (result.lost_pct or 0) < LOSSY_PCT:
             text += " A few an hour are normal."
-        if result.brief_causes and result.brief_dropouts >= REPEATED:
+        if result.brief_causes:
             causes = ", ".join(f"{cause} ({count})" for cause, count in result.brief_causes[:3])
+            rest = result.brief_dropouts - sum(count for _, count in result.brief_causes[:3])
+            causes += f", something else or nothing ({rest})" if rest > 0 else ""
             text += f" The dish logged: {causes}."
+            if any(cause == PLAIN["OBSTRUCTED"] for cause, _ in result.brief_causes[:3]):
+                text += " A blocked view is about where the dish stands, not about Starlink's service."
         lines += ["", text, _times(result.brief_times, now)]
+    elif result.dish_log_covers_period:
+        lines.append("No brief dropouts either. The dish logs those too, even under a second.")
     if result.missed_pings > 1:
-        text = f"The router also missed {result.missed_pings} single pings to Starlink."
+        many = "All " if result.missed_pings == result.pings[1] else ""
+        text = f"{many}{result.missed_pings} of the router's unanswered pings to Starlink were single ones."
         lines += ["", f"{text} On their own, those are rarely noticeable."]
     if result.slow_periods:
         usual = f" (usually about {result.usual_ms:.0f} ms)" if result.usual_ms else ""
@@ -223,13 +332,23 @@ def history(result: Report, now: float) -> str:
             )
         lines.append("A busy connection or a struggling satellite link can cause this. The logs do not say which.")
     if result.also_logged:
-        lines += ["", "Also logged, but not counted as an outage:"]
+        lines += ["", "Also logged, on top of anything above, but not counted as an outage or as time offline:"]
         for item in result.also_logged[-10:]:
-            times = f" (the latest of {item.times} times)" if item.times > 1 else ""
-            lines.append(f"- {clock(item.start, now)} {item.what}{times}")
+            pairs = list(zip(item.at, item.lasted, strict=True))[-MOST_TIMED:]
+            when = ", ".join(
+                clock(at, now) + (f" (logged for {duration(took)})" if took >= 1 else "") for at, took in pairs
+            )
+            more = f", {len(item.at)} times" if len(item.at) > 1 else ""
+            latest = "the latest at " if len(item.at) > MOST_TIMED else ""
+            lines.append(f"- {item.what}{more}: {latest}{when}")
     if result.band_switching:
-        lines += ["", "Devices that kept changing Wi-Fi band:"]
+        lines += [
+            "",
+            "How often devices switched between the router's Wi-Fi bands in this period (they stayed connected):",
+        ]
         lines += [f"- {item.device}: {item.times} times" for item in result.band_switching]
+    if result.end - result.start > BY_DAY_S:
+        lines += _by_day(result, now)
     if result.gaps:
         lines += ["", "What the logs miss:", *(f"- {gap}" for gap in result.gaps)]
     return "\n".join(lines)
@@ -240,10 +359,15 @@ def wifi(devices: list[WifiDevice]) -> str:
         return "The Starlink router lists no connected devices."
     bad = [item for item in devices if item.rating in ("poor", "weak")]
     wireless = sum(item.rating not in ("wired", "unknown") for item in devices)
+    nameless = sum(item.name == UNNAMED for item in devices)
+    count = f"{len(devices)} device{'s' if len(devices) != 1 else ''} listed."
+    if nameless:
+        count += f" {nameless} gave the router no name, which is common and no sign of a stranger."
     lines = [
-        f"{len(bad)} of {wireless} Wi-Fi devices have a weak or poor signal.",
+        f"{len(bad)} of {wireless} Wi-Fi devices have a weak or poor signal now, at {datetime.now():%H:%M}. {count}",
         "",
-        f"{'Rating':<8}{'Signal':>9}{'SNR':>5}  {'Band':<14}{'Down':>7}{'Up':>7}  {'Address':<16}Device",
+        f"{'Rating':<8}{'Signal':>9}{'SNR':>5}  {'Band':<14}{'Down now':>10}{'Up now':>8}{'Joined':>14}  "
+        f"{'Address':<16}Device",
     ]
     for item in devices:
         signal = "-" if item.signal_dbm is None else f"{item.signal_dbm:.0f} dBm"
@@ -251,15 +375,30 @@ def wifi(devices: list[WifiDevice]) -> str:
         who = f'"{item.name}"' + (" (this computer)" if item.this_computer else "")
         notes = f" - {'; '.join(item.notes)}" if item.notes else ""
         down, up = (f"{mbps:.1f}" if mbps >= 0.1 else "-" for mbps in (item.using_down_mbps, item.using_up_mbps))
-        where = f"{item.band:<14}{down:>7}{up:>7}  {item.address or '-':<16}"
+        joined = "-" if item.connected_s is None else f"{duration(item.connected_s)} ago"
+        where = f"{item.band:<14}{down:>10}{up:>8}{joined:>14}  {item.address or '-':<16}"
         lines.append(f"{item.rating:<8}{signal:>9}{snr:>5}  {where}{who}{notes}")
     lines += [
         "",
         "Signal is in dBm (closer to 0 is stronger) and SNR is how far it stands above the noise.",
-        "Down and Up are what a device downloads and uploads right now, in Mbps. They are not the most it could reach.",
+        "Down now and Up now are what a device downloads and uploads at this moment, in Mbps. They are not the most it "
+        "could reach, and a - there means idle or not known, not off.",
+        "Joined is when it last connected, not how long someone used it. Only devices connected now are listed.",
         "Ratings are rules of thumb, and sleeping devices often look worse than they are.",
         "Devices connected through another router or mesh system are not listed.",
     ]
+    if any(item.band == BANDS["RF_5GHZ_HIGH"] for item in devices):
+        lines.append("5 GHz (high) is a second 5 GHz band on higher channels. It does not mean a stronger signal.")
+    if not any(item.this_computer for item in devices):
+        lines.append(
+            "This computer, the one running dishdoctor, is not in the list. It is probably behind another router, "
+            "and other devices may be too."
+        )
+    if any(item.band_switches >= MANY_SWITCHES for item in devices):
+        lines.append(
+            "Changing band often can cause short stutters. This table does not show whether a device had trouble at an "
+            "earlier moment."
+        )
     if bad:
         lines.append("Try: move a weak device closer to the router, or add a mesh point near it.")
     return "\n".join(lines)

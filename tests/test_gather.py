@@ -305,9 +305,12 @@ def test_history_window(world, monkeypatch):
     assert (report.start, report.end) == (NOW - 3 * 3600, NOW)
     report, _ = app.what_happened(around="13:00")
     assert report.end - report.start == 3600
+    report, _ = app.what_happened(around="13:00", hours=4)  # was ignored, so an afternoon took five calls
+    assert report.end - report.start == 4 * 3600
     report, _ = app.what_happened(around="18:00")  # half an hour after now does not exist yet
     assert (report.start, report.end) == (NOW - 1800, NOW)
-    for hours in (0, -1, 25):
+    assert app.what_happened(hours=168)[0].start == NOW - 168 * 3600
+    for hours in (0, -1, 169):
         with pytest.raises(ValueError):
             app.what_happened(hours=hours)
     with pytest.raises(ValueError, match="future"):

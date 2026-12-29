@@ -14,6 +14,7 @@ from .values import duration, number, seconds
 POOR_SIGNAL, WEAK_SIGNAL, FAIR_SIGNAL = -80, -70, -60
 POOR_SNR, WEAK_SNR, FAIR_SNR = 10, 20, 25
 MANY_SWITCHES, DAY_S = 10, 86_400.0
+UNNAMED = "unnamed"
 BUSY_MBPS, BUSY_SHARE = 5, 0.6  # when one device is using most of the connection
 
 BANDS = {"RF_2GHZ": "2.4 GHz", "RF_5GHZ": "5 GHz", "RF_5GHZ_HIGH": "5 GHz (high)", "ETH": "wired"}
@@ -55,7 +56,7 @@ class WifiDevice:
 
 def label(client: dict[str, Any]) -> str:
     chosen = redact.name(client.get("givenName") or client.get("name"))
-    return chosen or "unnamed"
+    return chosen or UNNAMED
 
 
 def address(client: dict[str, Any]) -> str | None:
@@ -68,6 +69,8 @@ def address(client: dict[str, Any]) -> str | None:
 
 def usage(client: dict[str, Any], way: str) -> float:
     """Traffic in Mbps. "rxStats" is the device's download and "txStats" its upload."""
+    if (number(client.get("associatedTimeS")) or 99) < 15:  # an average over 15 s, seen at 500 Mbps after 3 s
+        return 0.0
     return max(0.0, number(client.get(way, {}).get("throughputMbpsLast15sAvg")) or 0.0)
 
 
@@ -90,8 +93,8 @@ def names(clients: list[dict[str, Any]], own_address: str | None = None) -> dict
     }
 
 
-def switch_counts(router_history: dict[str, Any] | None) -> tuple[Counter[str], float]:
-    """Band changes per device in the last day, and how many seconds of that day the router's log covers.
+def switch_counts(router_history: dict[str, Any] | None) -> tuple[Counter[str], Counter[tuple[str, bool]], float]:
+    """Band changes per device in the last day, those to or from 2.4 GHz, and how much of that day the log covers.
 
     The log keeps a number of events, so it can hold hours or many days. Older changes say little about now.
     """
@@ -100,12 +103,17 @@ def switch_counts(router_history: dict[str, Any] | None) -> tuple[Counter[str], 
     now = seconds(log.get("currentTimestampNs")) or max((start for start, _ in events), default=0.0)
     recent = [(start, event) for start, event in events if start >= now - DAY_S]
     counts: Counter[str] = Counter()
+    slower: Counter[tuple[str, bool]] = Counter()  # whether 2.4 GHz was involved; if not, between two 5 GHz bands
     for _, event in recent:
-        client = event.get("clientSwitchingBandMetadata", {}).get("clientId")
+        change = event.get("clientSwitchingBandMetadata", {})
+        client = change.get("clientId")
         if client is not None:
             counts[str(client)] += 1
+            bands = (change.get("fromBand"), change.get("toBand"))
+            if all(bands):
+                slower[str(client), "RF_2GHZ" in bands] += 1
     covered = DAY_S if len(recent) < len(events) else now - min((start for start, _ in recent), default=now)
-    return counts, covered
+    return counts, slower, covered
 
 
 def devices(
@@ -114,7 +122,7 @@ def devices(
     own_address: str | None = None,
 ) -> list[WifiDevice]:
     """List connected devices, worst Wi-Fi first."""
-    switches, covered = switch_counts(router_history)
+    switches, slower, covered = switch_counts(router_history)
     within = f" in the last {duration(covered)}" if covered > 0 else ""
     result = []
     for client in clients:
@@ -141,9 +149,12 @@ def devices(
             this_computer=bool(own_address and client.get("ipAddress") == own_address),
         )
         if moved >= MANY_SWITCHES:
-            item.notes.append(f"changed Wi-Fi band {moved} times{within}, so it may stutter")
+            count, fast = (slower[str(client.get("clientId")), kind] for kind in (True, False))
+            slow = f", {count} of them to or from the slower 2.4 GHz" if count else ""
+            slow = ", always between two 5 GHz bands" if fast == moved else slow
+            item.notes.append(f"changed Wi-Fi band {moved} times{within}{slow}")
         if client.get("alerts", {}).get("throughputLimited"):
-            item.notes.append("the router is limiting its speed")
+            item.notes.append("the router marks its speed as limited and does not say why")
         if item.connected_s is not None and item.connected_s < 300:
             item.notes.append(f"joined {duration(item.connected_s)} ago")
         result.append(item)

@@ -89,7 +89,7 @@ def test_details_hides_and_shortens(monkeypatch):
     assert shown["gaps"]["missing"] == 50
     assert app.details("dish", "get_status", "a.b.0.passphrase") == redact.HIDDEN
     records = {"clients": [{"n": n} for n in range(20)]}
-    assert app._shorten(records, 25, 3)["clients"][-1] == "... 17 more"
+    assert app._shorten(records, 25, 3)["clients"][-1] == "... 17 more. For all, use path 'clients.0-19'"
     with pytest.raises(ValueError, match="Available: a, samples, gaps"):
         app.details("dish", "get_status", "nope")
     for device, request in (("dish", "reboot"), ("router", "dish_stow"), ("toaster", "get_status")):
@@ -197,7 +197,7 @@ def _switching(times, hours):
 
 
 def test_band_changes_come_with_a_period_and_few_are_no_warning():
-    assert "changed Wi-Fi band 30 times in the last 10.0 h, so it may stutter" in _switching(30, 10)
+    assert "changed Wi-Fi band 30 times in the last 10.0 h" in _switching(30, 10)
     assert "stutter" not in _switching(30, 48)
 
 
@@ -251,7 +251,7 @@ def test_history_names_the_cause_of_brief_dropouts_and_a_restriction():
     dish = {"get_history": dish_history(events), "get_status": {"disablementCode": "NO_ACTIVE_ACCOUNT"}}
     router = {"get_history": router_history()}
     text = render.history(app.look_back(router, dish, NOW - 3600, NOW, NOW), NOW)
-    assert "Also 4 brief dropouts" in text and "The dish logged: view of the sky blocked (4)." in text
+    assert "Also 4 brief dropouts" in text and "something blocking the dish's view of the sky (4). A blocked" in text
     assert "Starlink restricts this dish now: there is no active Starlink account" in text
     dish["get_history"] = dish_history()
     assert "suspect Wi-Fi" not in render.history(app.look_back(router, dish, NOW - 3600, NOW, NOW), NOW)
@@ -332,8 +332,13 @@ def test_brief_dropouts_have_times_so_that_they_can_be_compared_with_a_broken_ca
 
 def test_many_brief_dropouts_show_only_the_longest():
     text = history_text([], [("OUTAGE_NO_DOWNLINK", NOW - 6000 + 300 * n, 1 + n % 4) for n in range(20)])
-    listed = next(line for line in text.splitlines() if "longest 8" in line)
-    assert "The longest 8" in listed and listed.count(" s)") == 8 and "(4 s)" in listed and "(1 s)" not in listed
+    listed = next(line for line in text.splitlines() if "8 longest" in line)
+    assert (
+        "The 8 longest" in listed
+        and listed.count(" s, no signal") == 8
+        and "(4 s, " in listed
+        and "(1 s, " not in listed
+    )
     assert "Ask about a shorter period" in listed
 
 
@@ -374,20 +379,20 @@ def test_download_and_upload_are_shown_apart():
     client = {"clientId": 1, "name": "Mac", "iface": "RF_5GHZ", "signalStrength": -50, "snr": 40}
     client |= {"rxStats": {"throughputMbpsLast15sAvg": 0.6}, "txStats": {"throughputMbpsLast15sAvg": 19.5}}
     head, row = (line for line in render.wifi(wifi.devices([client])).splitlines() if "Band" in line or '"Mac"' in line)
-    assert row[: head.index("Down") + 4].endswith("0.6") and row[: head.index("Up") + 2].endswith("19.5")
+    assert row[: head.index("Down now") + 8].endswith("0.6") and row[: head.index("Up now") + 6].endswith("19.5")
 
 
 def test_of_equal_dropouts_the_latest_have_times():
     from dishdoctor.values import clock
 
     text = history_text([], [("OUTAGE_NO_DOWNLINK", NOW - 6000 + 300 * n, 1) for n in range(20)])
-    listed = next(line for line in text.splitlines() if "longest 8" in line)
+    listed = next(line for line in text.splitlines() if "8 longest" in line)
     assert clock(NOW - 300, NOW) in listed and clock(NOW - 6000, NOW) not in listed
 
 
 def test_the_length_of_a_dropout_never_contradicts_the_total():
     text = history_text([], [("OUTAGE_NO_DOWNLINK", NOW - 6000 + 900 * n, 0.2) for n in range(5)])
-    assert "5 brief dropouts, 1 s in total" in text and text.count("(under 1 s)") == 5 and "(1 s)" not in text
+    assert "5 brief dropouts, 1 s in total" in text and text.count("(under 1 s, ") == 5 and "(1 s, " not in text
     text = history_text([], [("OUTAGE_NO_DOWNLINK", NOW - 6000 + 1500 * n, 30) for n in range(3)])
     assert "0 s in all" in text and "They began at" in text and "(1 s)" not in text and "under 1 s" not in text
 

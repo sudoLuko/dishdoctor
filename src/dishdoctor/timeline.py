@@ -23,7 +23,7 @@ from itertools import accumulate
 from typing import Any
 
 from . import redact
-from .values import GPS_TO_UNIX_S, clock, duration, number, percentile, period, seconds, unwrap_ring
+from .values import GPS_TO_UNIX_S, clock, duration, number, percentile, period, seconds, since, unwrap_ring
 
 Span = tuple[float, float]
 
@@ -81,10 +81,10 @@ PLAIN = {
     "NO_SCHEDULE": "no satellite assigned",
     "NO_DOWNLINK": "no signal from the satellite",
     "NO_PINGS": "no replies through the satellite",
-    "OBSTRUCTED": "view of the sky blocked",
+    "OBSTRUCTED": "something blocking the dish's view of the sky",
     "INHIBIT_RF": "dish radio switched off",
     "BOOTING": "dish starting up",
-    "HIGH_DOWNLINK_PACKET_LOSS": "dish receiving with heavy data loss",
+    "HIGH_DOWNLINK_PACKET_LOSS": "heavy data loss from the satellite down to the dish",
     "ROUTER_WAN_ETH_HIGH_PACKET_LOSS": "data loss between router and dish",
     "ROUTER_POP_IPV4_PING_DROP": "router had trouble reaching Starlink",
     "ROUTER_POP_IPV6_PING_DROP": "router had trouble reaching Starlink over IPv6",
@@ -144,9 +144,9 @@ class Choppy:
 class Logged:
     """Something else the devices logged."""
 
-    start: float  # the latest time, if it happened more than once
     what: str
-    times: int
+    at: list[float]  # oldest first
+    lasted: list[float]  # seconds, one for each
 
 
 @dataclass
@@ -175,6 +175,16 @@ class Logs:
 
 
 @dataclass
+class Brief:
+    """One short dropout."""
+
+    start: float
+    lost_s: float
+    whole_s: float  # longer than `lost_s` when it came in pieces
+    cause: str = ""  # what the dish logged at that moment
+
+
+@dataclass
 class Report:
     start: float
     end: float
@@ -188,12 +198,17 @@ class Report:
     also_logged: list[Logged]
     band_switching: list[Switching]
     lost_pct: float | None  # how much the router's pings lost, leaving out time the dish was off on purpose
+    pings: tuple[int, int]  # how many the router sent, and how many got no reply, likewise
     router_pings_cover_period: bool
+    dish_from: float | None
+    dish_log_covers_period: bool
+    restarted: dict[str, bool]  # "router" and "dish", as far as the log of each covers the period
+    pings_from: float | None  # where the ping history begins, which is what measures an outage
     nothing_recorded: bool  # no log reaches this period at all
     gaps: list[str]
     missed_pings: int = 0  # times only the router's own pings failed, for a second or two
     brief_causes: list[tuple[str, int]] = field(default_factory=list)  # what the dish logged at the brief dropouts
-    brief_times: list[tuple[float, float]] = field(default_factory=list)  # start, and seconds lost
+    brief_times: list[Brief] = field(default_factory=list)
     account: str | None = None  # a restriction that Starlink reports now
 
 
@@ -483,6 +498,14 @@ def _explain(start: float, end: float, events: list[Event], logs: Logs) -> tuple
     share, side, words, _ = ranked[0]
     if share >= 0.2:
         confidence = "high" if share >= 0.5 and side != "cable" else "medium"
+        if side == "cable" and logs.dish_from is not None and logs.dish_from > end + MATCH_S:
+            text = (
+                "The dish's log does not go back this far. A dish that restarts looks the same as a bad cable or plug."
+            )
+            notes.append(text)
+            if _at_update_time(start, logs.update_hour):
+                notes.append(f"The dish installs updates around {int(logs.update_hour or 0):02d}:00, which would fit.")
+            return "", "unknown", "The router lost contact with the dish.", "low", notes
         if side == "cable" and not any(event.code in CABLE_DOWN for event in events):
             words = "Data was being lost between the router and the dish. Suspect the cable or its plugs."
         if side == "satellite":
@@ -665,19 +688,20 @@ def _only_pings(item: Incident, lost: list[Span], logs: Logs) -> bool:
     )
 
 
+def _cause(item: Incident, logs: Logs) -> str:
+    """What the dish logged for most of a brief dropout, or nothing."""
+    overlaps = [
+        (min(event.end, item.end + MATCH_S) - max(event.start, item.start - MATCH_S), event.plain)
+        for event in logs.events
+        if event.source == "dish" and event.code in CUT
+    ]
+    longest = max(overlaps, default=(0.0, ""))
+    return longest[1] if longest[0] > 0 else ""
+
+
 def _causes(brief: list[Incident], logs: Logs) -> list[tuple[str, int]]:
     """What the dish says about brief dropouts, most frequent first. Each dropout counts once."""
-    counts: Counter[str] = Counter()
-    for item in brief:
-        overlaps = [
-            (min(event.end, item.end + MATCH_S) - max(event.start, item.start - MATCH_S), event.plain)
-            for event in logs.events
-            if event.source == "dish" and event.code in CUT
-        ]
-        longest = max(overlaps, default=(0.0, ""))
-        if longest[0] > 0:
-            counts[longest[1]] += 1
-    return counts.most_common()
+    return Counter(cause for item in brief if (cause := _cause(item, logs))).most_common()
 
 
 def find_choppy(dropouts: list[Incident], bursts: bool = True) -> Choppy | None:
@@ -729,10 +753,13 @@ def report(logs: Logs, start: float, end: float, names: dict[str, str] | None = 
     for event in inside:
         in_incident = event.code in DEGRADED and any(i.start <= event.end and i.end >= event.start for i in listed)
         if event.code not in explained and not in_incident:
-            times = others[event.plain].times + 1 if event.plain in others else 1
-            others[event.plain] = Logged(event.start, event.plain, times)
+            logged = others.setdefault(event.plain, Logged(event.plain, [], []))
+            logged.at.append(event.start)
+            logged.lasted.append(event.end - event.start)
     counts = Counter(event.client for event in inside if event.code in WIFI and event.client)
     names = names or {}
+    off = [(i.start - MATCH_S, i.end + MATCH_S) for i in found if i.kind == "planned"]
+    seen = _pings(logs, start, end, off)
     return Report(
         start=start,
         end=end,
@@ -743,31 +770,49 @@ def report(logs: Logs, start: float, end: float, names: dict[str, str] | None = 
         choppy=find_choppy(brief),
         slow_periods=[item for item in logs.slow if item.start < end and item.end > start],
         usual_ms=logs.usual_ms,
-        also_logged=sorted(others.values(), key=lambda item: item.start),
+        also_logged=sorted(others.values(), key=lambda item: item.at[-1]),
         band_switching=[
-            Switching(names.get(client, "a device no longer listed"), n)
+            Switching(names.get(client, "a device that is not connected now"), n)
             for client, n in counts.most_common(5)
             if n >= 5
         ],
-        lost_pct=_lost_pct(
-            logs, start, end, [(i.start - MATCH_S, i.end + MATCH_S) for i in found if i.kind == "planned"]
-        ),
+        lost_pct=_lost_pct(logs, start, end, off),
+        pings=(len(seen), round(sum(seen))),
         router_pings_cover_period=end - start - _overlap(start, end, logs.measured) <= _slack(start, end),
+        dish_from=logs.dish_from,
+        dish_log_covers_period=logs.dish_from is not None and logs.dish_from <= start + 60,
+        restarted={
+            name: any(event.code in codes for event in inside)
+            for name, begin, codes in (
+                ("router", logs.router_from, ROUTER_RESTARTS),
+                ("dish", logs.dish_from, {"BOOTING"}),
+            )
+            if begin is not None and begin <= start + 60
+        },
+        pings_from=logs.ping_from,
         nothing_recorded=all(
             begin is None or begin >= end for begin in (logs.ping_from, logs.router_from, logs.dish_from)
         ),
         gaps=_gaps(logs, start, end),
         missed_pings=stray,
         brief_causes=_causes(brief, logs),
-        brief_times=[(item.start, item.no_internet_s or 0.0) for item in brief],
+        brief_times=[
+            Brief(item.start, item.no_internet_s or 0.0, item.end - item.start, _cause(item, logs)) for item in brief
+        ],
     )
 
 
-def _lost_pct(logs: Logs, start: float, end: float, leave_out: list[Span]) -> float | None:
-    seen = []
+def _pings(logs: Logs, start: float, end: float, leave_out: list[Span]) -> list[float]:
+    """The lost share of each second that the router measured."""
+    seen: list[float] = []
     for a, b in _without([(start, end)], leave_out):
         first, last = (max(0, round(moment - (logs.ping_from or 0))) for moment in (a, b))
         seen += [drop for drop in logs.drops[first:last] if drop is not None]
+    return seen
+
+
+def _lost_pct(logs: Logs, start: float, end: float, leave_out: list[Span]) -> float | None:
+    seen = _pings(logs, start, end, leave_out)
     return 100 * sum(seen) / len(seen) if seen else None
 
 
@@ -781,7 +826,10 @@ def _gaps(logs: Logs, start: float, end: float) -> list[str]:
     if logs.ping_from is None:
         gaps.append("The Starlink router's ping history was not available.")
     elif logs.ping_from > start + SLACK_S:
-        gaps.append(f"The router's ping history only goes back to {clock(logs.ping_from, logs.now)}.")
+        text = f"The router's ping history holds at most about 12 hours, now back to {since(logs.ping_from, logs.now)}."
+        if logs.dish_from is not None and logs.dish_from <= start + 60:
+            text += " Before that there is the dish's own log, which does cover this period."
+        gaps.append(text)
     begin, finish = max(start, logs.ping_from or start), min(end, logs.ping_to or start)
     missing = finish - begin - _overlap(begin, finish, logs.measured)
     if missing > _slack(start, end):
@@ -789,9 +837,11 @@ def _gaps(logs: Logs, start: float, end: float) -> list[str]:
     if logs.dish_from is None:
         gaps.append("The dish's log was not available.")
     elif logs.dish_from > start + 60:
-        since = clock(logs.dish_from, logs.now)
-        gaps.append(f"The dish's log only goes back to {since}. It is lost when the dish restarts.")
+        gaps.append(
+            f"The dish's log only goes back to {since(logs.dish_from, logs.now)}. It is lost when the dish restarts."
+        )
     gaps.append("Trouble between a device and its own router, such as bad Wi-Fi, is not in these logs.")
+    gaps.append("Short jumps in delay, which games and calls notice, are not listed.")
     return gaps
 
 

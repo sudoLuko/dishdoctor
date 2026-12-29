@@ -818,7 +818,7 @@ def test_limits(pings, dish, area):
         ({"dish": {"obstructionStats": {"fractionObstructed": 0.019}}}, None),
         ({"dish": {"softwareUpdateState": "REBOOT_REQUIRED"}}, "update waiting"),
         ({"dish": {"isSnrPersistentlyLow": True}}, "weak for a long time"),
-        ({"dish": {"dlBandwidthRestrictedReason": "POLICY_LIMIT"}}, "normal for the plan"),
+        ({"dish": {"dlBandwidthRestrictedReason": "POLICY_LIMIT"}}, "The plan has a top speed"),
         ({"dns": Dns(True, 1001)}, "names is slow"),
         ({"dns": Dns(True, 999)}, None),
         ({"network": Network("192.168.1.1", "en0", "192.168.1.20", vpn=True)}, "VPN"),

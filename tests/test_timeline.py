@@ -76,13 +76,13 @@ def test_missing_dish_log_is_not_read_as_innocence():
     result = run(router_history(lost=[(begin, 60)]), dish_history(start=NOW - 3600))
     assert result.incidents[0].side == "unknown" and result.incidents[0].confidence == "low"
     assert any("dish's log only goes back" in gap for gap in result.gaps)
-    assert "bad Wi-Fi" in result.gaps[-1]  # always said, because these logs never show it
+    assert any("bad Wi-Fi" in gap for gap in result.gaps)  # always said, because these logs never show it
 
 
 def test_quiet_period_says_starlink_stayed_up_only_when_covered():
-    assert "Starlink stayed up" in render.history(run(router_history(), dish_history()), NOW)
+    assert "kept reaching Starlink" in render.history(run(router_history(), dish_history()), NOW)
     short = render.history(run(router_history(hours=2), dish_history()), NOW)
-    assert "not proof" in short and "stayed up" not in short
+    assert "not proof" in short and "kept reaching Starlink" not in short
     assert "not proof" in render.history(run(None, dish_history()), NOW)
 
 
@@ -91,7 +91,7 @@ def test_choppy_period_is_not_called_fine():
     result = run(router_history(lost=lost), dish_history(events=[("OUTAGE_NO_SATS", *span) for span in lost]))
     text = render.history(result, NOW)
     assert not result.incidents and result.brief_dropouts == 10
-    assert "choppy" in text and "stayed up" not in text
+    assert "choppy" in text and "kept reaching Starlink" not in text
 
 
 def test_stray_pings_of_the_router_are_not_dropouts():
@@ -100,7 +100,9 @@ def test_stray_pings_of_the_router_are_not_dropouts():
     for dish in (dish_history(), dish_history(start=NOW - 1000), None):
         result = run(burst, dish)
         assert (result.brief_dropouts, result.choppy, result.missed_pings) == (0, None, 11)
-    assert "missed 11 single pings" in text_of(burst, dish_history()) and "dropout" not in text_of(burst, None)
+    assert "11 of the router's unanswered pings to Starlink were single ones" in text_of(
+        burst, dish_history()
+    ) and "dropout" not in text_of(burst, None)
 
 
 def test_a_dropout_only_the_dish_logged_counts():
@@ -172,7 +174,7 @@ def test_restart_together_points_to_power():
     dish = dish_history(events=[("OUTAGE_BOOTING", begin + 8, 40)], start=begin + 8)
     text = render.history(run(router, dish), NOW)
     assert "restarted together" in text and "power cut" in text
-    assert "cover only part of that time" in text.splitlines()[0]
+    assert "The router's pings only go back to" in text.splitlines()[0]
 
 
 # Each case below made version 1 say something false.
@@ -192,7 +194,7 @@ def test_heavy_partial_loss_is_an_outage():
     router = router_history()
     router["pingDropRate"] = [0.95] * 43200
     text = text_of(router, dish_history(events=[("OUTAGE_NO_DOWNLINK", NOW - 3000, 600)]))
-    assert "12.0 h without internet" in text and "stayed up" not in text
+    assert "12.0 h without internet" in text and "kept reaching Starlink" not in text
 
 
 def test_a_logged_outage_that_pings_missed_is_still_shown():
@@ -267,12 +269,12 @@ def test_off_on_purpose_is_not_a_fault(code):
 
 def test_normal_dropouts_are_not_choppy():
     text = text_of(router_history(lost=[(NOW - 3600 * n - 60, 1) for n in range(10)]), dish_history())
-    assert "stayed up" in text and "rarely noticeable" in text and "choppy" not in text
+    assert "kept reaching Starlink" in text and "rarely noticeable" in text and "choppy" not in text
 
 
 def test_a_single_long_gap_is_not_called_staying_up():
     text = text_of(router_history(lost=[(NOW - 5000, 9)]), dish_history())
-    assert "longest gap was 9 s" in text and "stayed up" not in text
+    assert "dropouts below lost 9 s" in text and "kept reaching Starlink" not in text
 
 
 def test_blank_ping_history_is_not_proof():
@@ -286,7 +288,7 @@ def test_blank_ping_history_is_not_proof():
 def test_repeated_log_lines_are_grouped():
     events = [("ROUTER_PUBLIC_IPV4_CHANGE", NOW - 600 * n, 0) for n in range(1, 11)]
     result = run(router_history(events=events), dish_history())
-    assert [(item.what, item.times) for item in result.also_logged] == [("public address changed", 10)]
+    assert [(item.what, len(item.at)) for item in result.also_logged] == [("public address changed", 10)]
 
 
 def test_many_problems_stay_readable():
@@ -315,7 +317,7 @@ def test_slow_periods_are_reported():
     ordered = slow_samples(20000, 600, 300)
     router["pingLatencyMs"] = ordered[size - current % size :] + ordered[: size - current % size]
     text = text_of(router, dish_history())
-    assert "replies were slow for 10 min" in text and "stayed up" not in text
+    assert "replies were slow for 10 min" in text and "kept reaching Starlink" not in text
 
 
 @pytest.mark.parametrize("gap", [2, 16, 40])
@@ -323,7 +325,7 @@ def test_constant_dropouts_are_quick_to_analyze(gap):
     router = router_history(lost=[(NOW - 43200 + n, 1) for n in range(0, 43000, gap)])
     started = time.monotonic()
     text = text_of(router, dish_history())
-    assert time.monotonic() - started < 3 and "stayed up" not in text
+    assert time.monotonic() - started < 3 and "kept reaching Starlink" not in text
 
 
 def test_time_of_day_when_the_clocks_change(monkeypatch):
@@ -441,7 +443,7 @@ def test_a_new_outage_after_a_restart_is_separate():
 def test_a_long_return_after_a_restart_says_what_the_dish_logged():
     dish = dish_history(events=[("OUTAGE_BOOTING", NOW - 9000, 60), ("OUTAGE_OBSTRUCTED", NOW - 8940, 3600)])
     (item,) = run(router_history(lost=[(NOW - 9000, 3660)]), dish).incidents
-    assert item.kind == "restart" and any("view of the sky blocked" in note for note in item.notes)
+    assert item.kind == "restart" and any("blocking the dish's view" in note for note in item.notes)
 
 
 @pytest.mark.parametrize("rate", [0.45, 0.02])
@@ -449,12 +451,12 @@ def test_partial_loss_is_not_staying_up(rate):
     router = router_history()
     router["pingDropRate"] = [rate] * 43200
     text = text_of(router, dish_history())
-    assert "stayed up" not in text and f"{rate:.0%}" in text
+    assert "kept reaching Starlink" not in text and f"{rate:.0%}" in text
 
 
 def test_many_short_dropouts_are_not_staying_up():
     router = router_history(lost=[(NOW - 43000 + 260 * n, 3) for n in range(160)])
-    assert "stayed up" not in text_of(router, dish_history())
+    assert "kept reaching Starlink" not in text_of(router, dish_history())
 
 
 def test_events_stand_in_for_blank_pings():
@@ -478,9 +480,9 @@ def test_a_minute_of_blank_pings_is_not_proof():
 def test_partial_logs_are_always_mentioned_first():
     dish = dish_history(events=[("OUTAGE_SLEEPING", NOW - 20000, 600)])
     router = router_history(lost=[(NOW - 20000, 600)])
-    assert "cover only part" in text_of(router, dish, hours=24).split("\n")[0]
+    assert "pings only go back to" in text_of(router, dish, hours=24).split("\n")[0]
     choppy = router_history(lost=[(NOW - 3000 + 60 * n, 2) for n in range(40)])
-    assert "cover only part" in text_of(choppy, dish_history(), hours=24).split("\n")[0]
+    assert "pings only go back to" in text_of(choppy, dish_history(), hours=24).split("\n")[0]
 
 
 def test_totals_stop_at_the_edge_of_the_period():
@@ -620,7 +622,9 @@ def test_a_short_blank_period_is_not_proof():
     ordered[20000:20018] = ["NaN"] * 18
     router["pingDropRate"] = ordered[43200 - split :] + ordered[: 43200 - split]
     start = NOW - 43200 + 20000 - PING_LAG_S
-    assert "stayed up" not in render.history(report(read_logs(router, dish_history(), NOW), start, start + 18), NOW)
+    assert "kept reaching Starlink" not in render.history(
+        report(read_logs(router, dish_history(), NOW), start, start + 18), NOW
+    )
 
 
 def test_the_dishs_two_lists_are_not_counted_twice():
@@ -645,4 +649,4 @@ def test_thousands_of_events_are_handled_quickly():
 def test_a_sleep_does_not_hide_a_noticeable_gap():
     router = router_history(lost=[(NOW - 30000, 3600), (NOW - 9000, 11)])
     first = text_of(router, dish_history(events=[SLEEP])).split("\n")[0]
-    assert "longest gap was 11 s" in first and "off on purpose" in first
+    assert "dropouts below lost 11 s" in first and "off on purpose" in first

@@ -15,8 +15,7 @@
 Your call freezes. Was it Starlink, your Wi-Fi, or the other person? The Starlink app won't always tell you, and by the
 time you look, everything is working again.
 
-The dish and the router keep their own logs, though, for about 12 hours. dishdoctor reads them and tells you what
-happened:
+The dish and the router keep their own logs, though. dishdoctor reads them and tells you what happened:
 
 ```
 $ dishdoctor what-happened
@@ -57,6 +56,7 @@ internet.
 dishdoctor diagnose                       # what's wrong right now? takes 20 to 30 seconds
 dishdoctor what-happened                  # the last 12 hours
 dishdoctor what-happened --around 1:45pm  # half an hour before and after
+dishdoctor what-happened --hours 168      # the last week, with a line for each day
 dishdoctor wifi-devices                   # your devices, weakest Wi-Fi first
 ```
 
@@ -91,6 +91,7 @@ wrong one about 1% of the time.
 
 A few things it can't do:
 
+- Measure your speed. It shows what's being used at the moment. The Starlink app has a speed test.
 - See trouble between a device and your router after the fact. Bad Wi-Fi isn't in the logs, so `diagnose` has to catch it live.
 - Check a network other than the one your computer is on.
 - List your devices or read the router's log if you use your own router instead of Starlink's.
@@ -128,8 +129,8 @@ be misleading. On a VPN, or on Linux with Tailscale, Starlink's gateway can't be
 satellite problem from one further out.
 
 `what-happened` combines the router's ping record, one per second, with the event logs of the dish and the router. The
-pings show how long you were offline, and the logs explain why. Beyond 12 hours the pings are usually gone, and only the
-event logs are left.
+pings show how long you were offline, and the logs explain why. Beyond 12 hours the pings are usually gone. The
+event logs can go back a week, but they often say that something happened without saying how bad it was.
 
 If your dish or router isn't at the usual address, set `DISHDOCTOR_DISH` or `DISHDOCTOR_ROUTER`.
 

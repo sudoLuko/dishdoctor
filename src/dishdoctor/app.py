@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -11,11 +12,13 @@ from typing import Any
 from . import probe, redact, timeline, traffic, wifi
 from .client import ALLOWED, DISH_TARGET, ROUTER_TARGET, Device, DeviceError
 from .diagnose import LABELS, PING_INTERVAL_S, Diagnosis, Evidence, account_problem, judge, needs_more_pings
-from .values import number, summarize
+from .values import GPS_TO_UNIX_S, clock, number, seconds, summarize
 
 PINGS = 40
 EARLY_PINGS = 12  # in one short round. The first questions usually take 3 s, but can take 10 when Wi-Fi is bad
-LOG_HOURS = 24  # the devices never remember more than about this
+LOG_HOURS = 168  # a dish that has not restarted remembers events this long. The router's pings: about 12 hours
+MOST_RECORDS = 50  # of a list in one answer
+MOST_MB = 100_000_000  # 100 TB since the router started
 
 
 def _host(target: str) -> str:
@@ -211,17 +214,18 @@ def diagnose() -> Diagnosis:
     return judge(gather())
 
 
-def what_happened(around: str = "", hours: float = 12.0) -> tuple[timeline.Report, float]:
-    """Look back over the last `hours`, or half an hour either side of `around`."""
+def what_happened(around: str = "", hours: float | None = None) -> tuple[timeline.Report, float]:
+    """Look back over the last `hours` (12), or at that many hours (1) with `around` in the middle."""
     now = time.time()
+    hours = hours if hours is not None else 1.0 if around else 12.0
+    if not 0 < hours <= LOG_HOURS:
+        raise ValueError(f"hours must be more than 0 and at most {LOG_HOURS}")
     if around:
         middle = timeline.parse_moment(around, now)
         if middle > now + 60:
             raise ValueError(f"{around!r} is in the future")
-        start, end = middle - 1800, middle + 1800
+        start, end = middle - hours * 1800, middle + hours * 1800
     else:
-        if not 0 < hours <= LOG_HOURS:
-            raise ValueError(f"hours must be more than 0 and at most {LOG_HOURS}")
         start, end = now - hours * 3600, now
     network = probe.network()
     (router, _, router_problems), (dish, _, dish_problems) = _both(
@@ -261,24 +265,54 @@ def wifi_devices() -> list[wifi.WifiDevice]:
     return wifi.devices(replies["wifi_get_clients"].get("clients", []), replies.get("get_history"), network.address)
 
 
-def _shorten(value: Any, numbers: int, records: int) -> Any:
-    """Replace long lists, which would swamp an agent, with a summary or their first items."""
+def _readable(value: Any, now: float) -> Any:
+    """Add the local time to raw start times. The dish uses two clocks, and one looks like a date ten years ago."""
+    if isinstance(value, list):
+        return [_readable(item, now) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {key: _readable(item, now) for key, item in value.items()}
+    raw = seconds(value.get("startTimestampNs"))
+    for moment in (raw, raw + GPS_TO_UNIX_S):
+        if abs(now - moment) < 100 * 86_400:
+            result["startsAtLocalTime"] = clock(moment, now)
+    return result
+
+
+def _plausible(value: Any) -> Any:
+    """Some routers count petabytes for a phone. Say so, or someone will believe it."""
+    if isinstance(value, list):
+        return [_plausible(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    wrong = {key for key in ("uploadMb", "downloadMb") if (number(value.get(key)) or 0) > MOST_MB}
+    return {key: "<not plausible>" if key in wrong else _plausible(item) for key, item in value.items()}
+
+
+def _shorten(value: Any, numbers: int, records: int, path: str = "") -> Any:
+    """Replace long lists, which would swamp an agent, with a summary or their first items, and say how to get more."""
     if isinstance(value, dict):
-        return {key: _shorten(item, numbers, records) for key, item in value.items()}
+        return {key: _shorten(item, numbers, records, f"{path}.{key}".strip(".")) for key, item in value.items()}
     if not isinstance(value, list):
         return value
     nested = any(isinstance(item, (dict, list)) for item in value)
     limit = records if nested else numbers
     if len(value) <= limit:
-        return [_shorten(item, numbers, records) for item in value]
+        return [_shorten(item, numbers, records, f"{path}.{index}") for index, item in enumerate(value)]
     real = [] if nested else [item for item in map(number, value) if item is not None]
     if real:
         return {"summary_of_list": summarize(real), "missing": len(value) - len(real)}
-    return [*(_shorten(item, numbers, records) for item in value[:limit]), f"... {len(value) - limit} more"]
+    first = max(0, len(value) - MOST_RECORDS)
+    which = "the last ones" if first else "all"
+    more = f"... {len(value) - limit} more. For {which}, use path '{path}.{first}-{len(value) - 1}'"
+    return [*(_shorten(item, numbers, records, f"{path}.{index}") for index, item in enumerate(value[:limit])), more]
 
 
 def details(device: str, request: str, path: str = "") -> Any:
-    """Return one allowed reply with identifiers hidden. `path` picks a part, such as 'eventLog.events'."""
+    """Return one allowed reply with identifiers hidden.
+
+    `path` picks a part, such as 'eventLog.events', and may end in a range, such as 'eventLog.events.150-199'.
+    """
     if device not in ALLOWED:
         raise ValueError(f"device must be one of: {', '.join(ALLOWED)}")
     targets = router_targets(probe.network().gateway) if device == "router" else [dish_target()]
@@ -292,10 +326,15 @@ def details(device: str, request: str, path: str = "") -> Any:
         results = [{**item, **item.pop("target", {})} for item in reply.get("results", {}).values()]
         reply = {"results": [{k: v for k, v in item.items() if k != "address"} for item in results]}
     # Hide first and pick second, so that choosing a path cannot reach a hidden value.
-    value = redact.data(reply)
+    value = _readable(_plausible(redact.data(reply)), time.time())
     for part in filter(None, path.split(".")):
         if isinstance(value, list) and part.isdigit() and int(part) < len(value):
             value = value[int(part)]
+        elif isinstance(value, list) and (span := re.fullmatch(r"(\d+)-(\d+)", part)):
+            first, last = int(span[1]), int(span[2])
+            if not first <= last < first + MOST_RECORDS or first >= len(value):
+                raise ValueError(f"a range has at most {MOST_RECORDS} items, from 0 to {len(value) - 1}")
+            value = value[first : last + 1]
         elif isinstance(value, dict) and part in value:
             value = value[part]
         else:
@@ -303,6 +342,6 @@ def details(device: str, request: str, path: str = "") -> Any:
             if value and isinstance(value, dict):
                 known = ", ".join(value)
             elif value and isinstance(value, list):
-                known = f"0 to {len(value) - 1}"
+                known = f"0 to {len(value) - 1}, or a range such as 0-{min(MOST_RECORDS, len(value)) - 1}"
             raise ValueError(f"no {redact.name(part)!r} here. Available: {known}")
-    return _shorten(value, 100, 50) if path else _shorten(value, 25, 3)
+    return _shorten(value, 100, MOST_RECORDS, path) if path else _shorten(value, 25, 3)
