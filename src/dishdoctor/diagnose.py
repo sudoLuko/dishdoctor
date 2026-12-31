@@ -467,6 +467,16 @@ def _never_came(e: Evidence, pings: dict[str, Ping]) -> bool:
     return _answered(e, "gateway") or names_failed or dish_fell_silent
 
 
+def _maybe_stalled(e: Evidence) -> bool:
+    """A stall that outlasts the whole test. Some networks that ignore ping look the same, so this is never a fault."""
+    if not e.network.wifi or e.network.vpn or e.router is not None or e.dish is not None:
+        return False
+    if not {"gateway", "cloudflare", "google"} <= e.pings.keys():
+        return False
+    silent = e.pings["google"].loss >= 0.9  # one stray reply can slip through
+    return silent and _answered(e, "cloudflare") and not _answered(e, "gateway")
+
+
 def _answered(e: Evidence, name: str) -> bool:
     """It answered at least one ping at some time in the test."""
     return any(name in pings and pings[name].received for pings in (e.pings, e.early, *e.between))
@@ -485,7 +495,9 @@ def _stalled(e: Evidence, pings: dict[str, Ping]) -> Verdict | None:
         lost = gateway.sent - gateway.received
         detail = f"{lost} of {gateway.sent} pings to the router, the very first step, got no answer in time."
     if pings is not e.pings and _held(e.pings.get("gateway", gateway)) < HELD_SHARE:
-        detail += " That was only for part of the test, so it comes and goes."
+        detail += " That was only for part of the test, so it comes and goes, and the table shows a calmer moment."
+    elif e.network.wifi and "cloudflare" in pings and _held(pings["cloudflare"]) <= CLEAN_SHARE:
+        detail += " Replies from 1.1.1.1 still came because Wi-Fi puts them in a faster lane."
     advice = "Pause large transfers on this computer and test again."
     if e.network.wifi:
         advice = "Turn this computer's Wi-Fi off and on. If it returns, try a cable, or restart the router it joins."
@@ -793,7 +805,9 @@ def _dish_health(e: Evidence) -> list[Finding]:
     error = aim_error(dish.get("alignmentStats", {}))
     if error is not None and error > MISAIMED_DEG:
         title = f"The dish is aimed {error:.0f}° away from its best direction"
-        found.append(Finding("warning", title, advice=TURN_DISH))
+        calm = bool(e.pings) and all(result.received == result.sent for result in e.pings.values())
+        detail = "No pings were lost in this test, so it does no visible harm right now." if calm else ""
+        found.append(Finding("warning", title, detail, TURN_DISH))
     if dish.get("softwareUpdateState") == "REBOOT_REQUIRED" or dish.get("alerts", {}).get("installPending"):
         found.append(Finding("note", "The dish has an update waiting and will restart to install it", _restart_time(e)))
     return found
@@ -885,7 +899,8 @@ def _watch(e: Evidence, failing: bool = False) -> list[Finding]:
     far = {site: e.pings[name] for name, site in (("cloudflare", "1.1.1.1"), ("google", "8.8.8.8")) if name in e.pings}
     bad = [site for site, result in far.items() if result.sent - result.received >= 3 and result.loss >= LOSSY]
     clean = [site for site, result in far.items() if result.sent - result.received <= 1]
-    if len(bad) == 1 and len(clean) == 1:
+    near = e.pings.get("gateway")  # when the first step loses pings too, the far site is not to blame
+    if len(bad) == 1 and len(clean) == 1 and (near is None or near.loss < LOSSY):
         found.append(Finding("note", f"Only {bad[0]} is losing pings, so that is probably a problem at its end"))
     return found
 
@@ -910,6 +925,8 @@ def _hops(e: Evidence) -> list[Hop]:
 def _working_headline(e: Evidence, warnings: list[Finding]) -> tuple[str, str, str]:
     """Area, headline and confidence when nothing is failing now."""
     if e.router is None and e.dish is None:
+        if _maybe_stalled(e):
+            return "not_visible", "Part of the connection works, but the router and 8.8.8.8 hardly answer", "low"
         if "starlink" in e.pings:
             text = "The connection works and looks like Starlink, but its router and dish cannot be reached from here"
         else:
@@ -957,6 +974,13 @@ def judge(e: Evidence) -> Diagnosis:
         return Diagnosis(False, "unknown", title, "low", [fault, *extra], [], **seen)
     during: list[Finding] = []
     result = _find_fault(e, during)
+    if (result is None or result[0] == "unknown") and _maybe_stalled(e):
+        detail = (
+            "Only 1.1.1.1 answers normally: Wi-Fi puts its replies in a faster lane. "
+            "A few networks always look like this."
+        )
+        advice = "If pages do not load, turn this computer's Wi-Fi off and on, then test again."
+        during.insert(0, Finding("warning", "Wi-Fi may be holding data back", detail, advice))
     watch = [*during, *_watch(e, failing=result is not None)]
     if result:
         area, fault, confidence = result

@@ -325,7 +325,7 @@ def test_brief_dropouts_have_times_so_that_they_can_be_compared_with_a_broken_ca
 
     text = history_text([(NOW - 5000, 9), (NOW - 3000, 6)])
     listed = next(line for line in text.splitlines() if "They began at" in line)
-    assert listed.count("(") == 2 and "(9 s)" in listed and "(6 s)" in listed
+    assert all(f"({n} s, the dish logged no reason)" in listed for n in (9, 6)) and listed.count("(") == 2
     assert clock(NOW - 5000, NOW)[:4] in listed  # the two logs may differ by a second or two
     assert "They began at" in history_text([(NOW - 5000, 9)])  # one alone too
 

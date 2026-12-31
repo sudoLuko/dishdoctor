@@ -46,8 +46,8 @@ class WifiDevice:
     snr_db: float | None = None
     link_down_mbps: float | None = None  # what the radio link could carry, not what is being used
     link_up_mbps: float | None = None
-    using_down_mbps: float = 0.0  # average over the last 15 seconds
-    using_up_mbps: float = 0.0
+    using_down_mbps: float | None = None  # average over the last 15 seconds
+    using_up_mbps: float | None = None
     connected_s: float | None = None
     band_switches: int = 0
     this_computer: bool = False
@@ -67,16 +67,19 @@ def address(client: dict[str, Any]) -> str | None:
         return None
 
 
-def usage(client: dict[str, Any], way: str) -> float:
-    """Traffic in Mbps. "rxStats" is the device's download and "txStats" its upload."""
+def usage(client: dict[str, Any], way: str) -> float | None:
+    """Traffic in Mbps, if known. "rxStats" is the device's download and "txStats" its upload."""
     if (number(client.get("associatedTimeS")) or 99) < 15:  # an average over 15 s, seen at 500 Mbps after 3 s
-        return 0.0
-    return max(0.0, number(client.get(way, {}).get("throughputMbpsLast15sAvg")) or 0.0)
+        return None
+    mbps = number(client.get(way, {}).get("throughputMbpsLast15sAvg"))
+    return None if mbps is None else max(0.0, mbps)
 
 
 def busiest(clients: list[dict[str, Any]], dish_mbps: float) -> tuple[str, float, float] | None:
     """The device doing most of the downloading, if one is: (name, its Mbps, the total)."""
-    used = sorted(((usage(c, "rxStats"), label(c)) for c in clients if c.get("role") != "CONTROLLER"), reverse=True)
+    used = sorted(
+        ((usage(c, "rxStats") or 0.0, label(c)) for c in clients if c.get("role") != "CONTROLLER"), reverse=True
+    )
     total = max(sum(mbps for mbps, _ in used), dish_mbps)
     if not used or used[0][0] < BUSY_MBPS or used[0][0] < BUSY_SHARE * total:
         return None

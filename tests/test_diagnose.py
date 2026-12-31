@@ -1023,3 +1023,44 @@ def test_failing_web_connections_are_never_ok():
 def test_untested_distance_is_not_called_working():
     result = judge(evidence(pings=dict.fromkeys(("starlink", *FAR)), traffic=WORKS))
     assert result.ok and "could not be tested" in result.headline and result.confidence == "medium"
+
+
+# Found by played users and a second week of recordings.
+
+
+def test_a_stall_that_outlasts_the_test_is_not_called_a_foreign_network():
+    """Seen in 4 of 151 runs on a stalling Wi-Fi: names, pages and 1.1.1.1 worked, and nothing else answered."""
+    pings = GONE | {"dish": bad(), "starlink": None}
+    unseen = {"pings": pings, "early": GONE | {"dish": bad()}, "router": None, "dish": None}
+    result = judge(evidence(**unseen))
+    assert "not look like a Starlink" not in result.headline and result.confidence == "low"
+    assert "Wi-Fi may be holding data back" in result.findings[0].title
+    assert not any("Only 8.8.8.8" in item.title for item in result.findings)
+    stray = judge(evidence(**unseen | {"pings": pings | {"dish": bad(19), "google": bad(19)}}))
+    assert "not look like a Starlink" not in stray.headline  # one reply slipped through
+    cable = Network("192.168.1.1", "en0", "192.168.1.20", wifi=False)
+    assert "not look like a Starlink" in judge(evidence(network=cable, **unseen)).headline
+
+
+def test_a_far_site_is_not_blamed_while_the_first_step_fails():
+    result = judge(evidence(pings=GONE, dns=Dns(False)))
+    assert result.area == "local" and not any("at its end" in item.title for item in result.findings)
+    assert any("Only 8.8.8.8" in item.title for item in judge(evidence(pings={"google": bad()})).findings)
+
+
+def test_a_stall_explains_why_one_site_still_answers():
+    long = judge(evidence(pings=GONE, dns=Dns(False))).findings[0].detail
+    assert "Replies from 1.1.1.1 still came" in long and "calmer moment" not in long
+    early = judge(evidence(early=GONE, dns=Dns(True, 3700))).findings[0].detail
+    assert "the table shows a calmer moment" in early
+
+
+def test_a_badly_aimed_dish_is_not_made_to_look_like_the_cause():
+    aim = {"attitudeEstimationState": "FILTER_CONVERGED", "boresightAzimuthDeg": 0, "boresightElevationDeg": 80}
+    aim |= {"desiredBoresightAzimuthDeg": 0.001, "desiredBoresightElevationDeg": 60}
+    dish = {"alignmentStats": aim}
+    said = [
+        [f.detail for f in judge(evidence(dish=dish, **more)).findings if "aimed" in f.title]
+        for more in ({}, {"pings": {"google": bad(2)}})
+    ]
+    assert "no visible harm" in said[0][0] and said[1] == [""]

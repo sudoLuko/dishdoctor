@@ -1,6 +1,6 @@
 {
   "name": "dishdoctor",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Find out what is wrong with a Starlink connection, now or earlier. Read-only, and runs on your own computer.",
   "author": { "name": "Luke Olson", "url": "https://github.com/sudoLuko" },
   "homepage": "https://github.com/sudoLuko/dishdoctor",

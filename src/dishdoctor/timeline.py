@@ -42,6 +42,7 @@ SLACK_S = 20  # a hole in the ping history this short does not matter
 UPDATE_WINDOW_H = 0.55  # half an hour either side, and a little for the time it takes to begin
 BACK_S = 10  # the internet working for this long inside an incident is worth telling
 WAS_BACK = "In between, the internet was back"
+NO_REASON = "the dish logged no reason"  # said, or a reader gives it the reason of the dropout next to it
 LOGGABLE_S = 10  # a dish does not always log a shorter fault, so its silence then means nothing
 
 # Tuned on one 12-hour recording: about 3 one-second dropouts an hour were normal, and 56 to 79 were not.
@@ -147,6 +148,7 @@ class Logged:
     what: str
     at: list[float]  # oldest first
     lasted: list[float]  # seconds, one for each
+    unanswered: list[float | None] = field(default_factory=list)  # router pings lost meanwhile; None: not measured
 
 
 @dataclass
@@ -629,10 +631,19 @@ def _find(logs: Logs) -> list[tuple[Incident, list[Span] | None]]:
         if lost and logs.ping_from is not None and lost[0][0] <= logs.ping_from + BLIP_S and item.end > logs.ping_from:
             item.may_have_begun_earlier = True
             item.notes.append("The router's ping history starts here, so this may have begun earlier.")
+        elif lost and _log_begins_with(lost[0][0], item.end, logs):
+            item.may_have_begun_earlier = True
+            item.notes.append("The dish's log starts here, so this may have begun earlier.")
         item.no_internet_s = None if lost is None else sum(b - a for a, b in lost)
         if item.kind != "planned" and lost:
             item.notes += _back(lost, logs)
     return sorted(found, key=lambda each: each[0].start)
+
+
+def _log_begins_with(start: float, end: float, logs: Logs) -> bool:
+    """A dish loses its log when it restarts, so how long it was off before that is unknown, unless pings show it."""
+    begin = logs.dish_from
+    return begin is not None and start <= begin + BLIP_S and end > begin and not _measured(logs, begin - 60, begin)
 
 
 def _back(lost: list[Span], logs: Logs) -> list[str]:
@@ -756,6 +767,8 @@ def report(logs: Logs, start: float, end: float, names: dict[str, str] | None = 
             logged = others.setdefault(event.plain, Logged(event.plain, [], []))
             logged.at.append(event.start)
             logged.lasted.append(event.end - event.start)
+            known = event.code in DEGRADED and _measured(logs, event.start, event.end)
+            logged.unanswered.append(sum(_pings(logs, event.start, event.end + PING_LAG_S, [])) if known else None)
     counts = Counter(event.client for event in inside if event.code in WIFI and event.client)
     names = names or {}
     off = [(i.start - MATCH_S, i.end + MATCH_S) for i in found if i.kind == "planned"]
@@ -797,7 +810,13 @@ def report(logs: Logs, start: float, end: float, names: dict[str, str] | None = 
         missed_pings=stray,
         brief_causes=_causes(brief, logs),
         brief_times=[
-            Brief(item.start, item.no_internet_s or 0.0, item.end - item.start, _cause(item, logs)) for item in brief
+            Brief(
+                item.start,
+                item.no_internet_s or 0.0,
+                item.end - item.start,
+                _cause(item, logs) or (NO_REASON if logs.dish_from and logs.dish_from <= item.start else ""),
+            )
+            for item in brief
         ],
     )
 

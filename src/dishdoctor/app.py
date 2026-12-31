@@ -18,6 +18,10 @@ PINGS = 40
 EARLY_PINGS = 12  # in one short round. The first questions usually take 3 s, but can take 10 when Wi-Fi is bad
 LOG_HOURS = 168  # a dish that has not restarted remembers events this long. The router's pings: about 12 hours
 MOST_RECORDS = 50  # of a list in one answer
+MAP_NOTE = (
+    "This summary has no directions, so it does not say where the view is blocked. The map covers only the dish's "
+    "present spot. The Starlink app shows the directions and can check another spot."
+)
 MOST_MB = 100_000_000  # 100 TB since the router started
 
 
@@ -234,7 +238,9 @@ def what_happened(around: str = "", hours: float | None = None) -> tuple[timelin
     if not router and not dish:
         why = "; ".join([*router_problems, *dish_problems])
         raise DeviceError(
-            "unreachable", f"{why}. This needs the logs, so connect to the Starlink network and try again"
+            "unreachable",
+            f"{why}. This needs the logs, so connect to the Starlink network and try again. If this computer is "
+            "already on it, its Wi-Fi may be stalling: wait a minute and try again",
         )
     now = time.time()  # reading the logs took a moment, and the device clocks are compared with this
     return look_back(router, dish, start, end, now, network.address), now
@@ -344,4 +350,7 @@ def details(device: str, request: str, path: str = "") -> Any:
             elif value and isinstance(value, list):
                 known = f"0 to {len(value) - 1}, or a range such as 0-{min(MOST_RECORDS, len(value)) - 1}"
             raise ValueError(f"no {redact.name(part)!r} here. Available: {known}")
-    return _shorten(value, 100, MOST_RECORDS, path) if path else _shorten(value, 25, 3)
+    shown = _shorten(value, 100, MOST_RECORDS, path) if path else _shorten(value, 25, 3)
+    if request == "dish_get_obstruction_map" and isinstance(shown, dict):
+        shown["note"] = MAP_NOTE
+    return shown

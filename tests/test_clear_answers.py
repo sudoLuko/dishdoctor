@@ -111,7 +111,7 @@ def test_lost_contact_is_no_bad_cable_when_the_dish_log_is_gone():
 def test_seconds_lost_in_bits_are_not_called_one_gap():
     pings = [(NOW - 5000, 1), (NOW - 4998, 2), (NOW - 4995, 2), (NOW - 4992, 1)]  # as measured on 28 December
     text = past(3, [("OUTAGE_NO_PINGS", NOW - 4992, 0.7)], lost=pings)
-    assert "(6 s in bits over 9 s, no replies through the satellite)" in text and "longest gap" not in text
+    assert "(6 s lost, on and off over 9 s, no replies through the satellite)" in text and "longest gap" not in text
 
 
 def test_a_dish_without_motors_is_not_said_to_turn_by_itself():
@@ -194,7 +194,7 @@ def test_restarts_are_ruled_out_only_where_a_log_covers_them():
 def test_the_reasons_add_up_to_the_number_of_dropouts():
     codes = ["NO_DOWNLINK", "NO_PINGS", "OBSTRUCTED", "NO_SATS", "SKY_SEARCH"]
     text = past(6, [(f"OUTAGE_{code}", NOW - 3000 * (n + 1), 0.4) for n, code in enumerate(codes)])
-    assert "Also 5 brief dropouts" in text and "something else or nothing (2)" in text
+    assert "Also 5 brief dropouts" in text and "something else (2)" in text
 
 
 def test_the_first_line_and_the_table_count_the_same_trouble():
@@ -251,3 +251,90 @@ def test_a_speed_limit_flag_is_not_given_a_reason():
         "alerts": {"throughputLimited": True},
     }
     assert "does not say why" in render.wifi(wifi.devices([client]))
+
+
+def test_a_dropout_without_a_logged_reason_says_so():
+    """Seen on 30 December: of three dropouts only the longest had no reason, and it was given that of the next one."""
+    dish = [("OUTAGE_NO_DOWNLINK", NOW - 6000, 0.4), ("OUTAGE_NO_PINGS", NOW - 2000, 1)]
+    text = past(3, dish, lost=[(NOW - 4000, 8), (NOW - 2000, 1)])
+    listed = next(line for line in text.splitlines() if "They began at" in line)
+    assert "(8 s, the dish logged no reason)" in listed and listed.count("no reason") == 1
+    assert "no reason (1)" in text and "something else" not in text
+    assert "The longest lost 8 s, at 16:53:18." in text
+    gone = {"get_history": router_history([(NOW - 4000, 8)])}, {}  # without the dish's log, nobody knows
+    assert "no reason" not in render.history(app.look_back(*gone, NOW - 9000, NOW, NOW), NOW)
+
+
+def test_heavy_data_loss_is_compared_with_the_pings():
+    assert "18 s). The router's pings to Starlink kept getting replies" in past(6, [(LOSS, NOW - 3600, 18)])
+    lossy = past(6, [(LOSS, NOW - 3600, 18)], lost=[(NOW - 3595, 1), (NOW - 3590, 1)])
+    assert "18 s). 2 of the router's pings to Starlink got no reply meanwhile" in lossy
+    assert "meanwhile" not in past(6, router=[("ROUTER_SOFTWARE_UPDATE", NOW - 3600, 5)])
+
+
+def test_the_older_list_points_to_newer_events_of_the_same_kind():
+    old = [(LOSS, NOW - 2 * DAY + 900 * n, 5) for n in range(9)]
+    assert 'Newer ones are under "Also logged" below.' in past(72, [*old, (LOSS, NOW - 3600, 5)])
+    assert "The latest 8 of these began at" in past(72, [*old, (LOSS, NOW - 3600, 5)])
+    assert "Newer ones" not in past(72, old) and "The latest 8 began at" in past(72, old)
+
+
+def test_an_outage_at_the_start_of_the_dishs_log_has_no_exact_length():
+    start = NOW - 3 * DAY
+    boot = [("OUTAGE_BOOTING", start, 41)]
+    logs = {"get_history": router_history()}, {"get_history": dish_history(boot, start)}
+    text = render.history(app.look_back(*logs, NOW - 5 * DAY, NOW, NOW), NOW)
+    assert "Without internet: at least 41 s." in text and "The dish's log starts here" in text
+    assert "at least 41 s without internet" in text.splitlines()[0]
+    later = (
+        {"get_history": router_history()},
+        {"get_history": dish_history([("OUTAGE_BOOTING", start + 9000, 41)], start)},
+    )
+    assert "at least" not in render.history(app.look_back(*later, NOW - 5 * DAY, NOW, NOW), NOW)
+    begin = NOW - 5000  # the pings go back further, so its real beginning is known
+    seen = (
+        {"get_history": router_history([(begin - 100, 141)])},
+        {"get_history": dish_history([("OUTAGE_BOOTING", begin, 41)], begin)},
+    )
+    assert "at least" not in render.history(app.look_back(*seen, NOW - 9000, NOW, NOW), NOW)
+
+
+def test_ipv6_trouble_is_left_out_of_the_count_and_that_is_said():
+    old, new = [(LOSS, NOW - 2 * DAY + 900 * n, 5) for n in range(3)], ("ROUTER_POP_IPV6_PING_DROP", NOW - 3600, 16)
+    text = past(72, old, router=[new])
+    assert "logged 3 times" in text.splitlines()[0] and 'under "Also logged", apart from IPv6.' in text
+    assert "apart from IPv6" not in past(72, old)
+
+
+def test_idle_and_unknown_traffic_are_told_apart():
+    idle = {"throughputMbpsLast15sAvg": -5.9e-05}
+    client = {"name": "tv", "iface": "RF_5GHZ", "signalStrength": -50, "snr": 40, "associatedTimeS": 900}
+    row = render.wifi(wifi.devices([client | {"rxStats": idle, "txStats": idle}])).splitlines()[4]
+    assert row.split()[6:8] == ["0.0", "0.0"], row
+    assert render.wifi(wifi.devices([client])).splitlines()[4].split()[6:8] == ["-", "-"]
+
+
+def test_a_missing_computer_is_named_before_the_table():
+    client = {"name": "speaker", "iface": "RF_2GHZ", "signalStrength": -35, "snr": 59, "ipAddress": "192.168.1.9"}
+    lines = render.wifi(wifi.devices([client], None, "192.168.86.30")).splitlines()
+    assert "none of these devices is it" in lines[1] and "speaker" not in lines[1]
+
+
+def test_the_map_of_the_sky_admits_that_it_has_no_directions(monkeypatch):
+    monkeypatch.setattr(app, "_fetch", lambda *_: ({"dish_get_obstruction_map": {"snr": [1.0] * 900}}, "x:1", []))
+    assert "no directions" in app.details("dish", "dish_get_obstruction_map")["note"]
+
+
+def test_the_same_rules_reach_an_agent_that_never_opens_the_skill():
+    from pathlib import Path
+
+    skill = " ".join((Path(__file__).parents[1] / "skills/dishdoctor/SKILL.md").read_text().split())
+    told = " ".join(server.INSTRUCTIONS.split())
+    for rule in (
+        "The logs cannot predict",
+        "own kind of words",
+        "Mobile data uses neither",
+        "does not show whether Wi-Fi or Starlink is slow",
+        "Do not write that calls, games or work suffered",
+    ):
+        assert rule in skill and rule in told, rule
